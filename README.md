@@ -33,6 +33,8 @@ Gyro-M tuned for 16 + 32 GB (Oct 24-26), Strata main + one-line HIP patch, 196K 
   fresh prompts still ~1.7x slower than Gyro-S (twice the expert bytes): 1100-1150 vs 1900-2000 t/s
 
 EXL3       Flash-Next 2.18 bpw (ExLlamaV3 + TabbyAPI, Oct 26): max 65K, decode 36, fresh 32K prompt 686 (Gyro-M: 196K, 76, ~1150)
+DFlash2    Strata 0.2.10 on Gyro-M (Nov 4): decode +3-8% at temperature 0, fresh 100K prompt -8%; server greedy text changed vs 0.2.7
+Avalon     Flash-Next IQ3_KS 89 GiB on 32 GB RAM (Nov 4): decode 15-23 on short prompts, longer prompts re-read the model from the SSD
 Gyro-M     1014 / 50 at 106K; review scores within noise of Gyro-S; ~2.4 GiB RAM headroom on 32 GB (Strata rc2, before the tuning)
 MTP2       Qwen 27B decode 55 vs 31 t/s (Java run medians), but ctx drops from 131K to 81-88K
 Vulkan     llama.cpp, Qwen 27B: HIP is 13-41% faster on prefill at about equal decode
@@ -48,6 +50,8 @@ Speeds in t/s. `depth` = prompt tokens at the measurement, cold prompt unless no
 | [agentionai/Strata](https://github.com/agentionai/Strata) `rc2` (HIP, resident experts) | [Gyro-S / Gyro-M](https://huggingface.co/agentionai/Qwen3.8-Flash-Next-Gyro-GGUF) (Qwen3.8-Flash-Next 125B MoE) |
 | [Niko1221/Strata](https://github.com/Niko1221/Strata) 0.2.0-beta / 0.2.1.3 (engines 0.1.45 / 0.1.46, HIP) | Gyro-S / Gyro-M since Oct 20: own build against the agentionai ggml fork (GYRO.md §1) and the release engine, see [Strata 0.2.1](#strata-021-oct-2026) |
 | [Niko1221/Strata](https://github.com/Niko1221/Strata) main `7dd5cf18` (0.2.4.2) + [one-line patch](configs/strata-hip-tq-sub8.patch), built with `-DSTRATA_PREFILL_MMQ=ON` | Gyro-M since Oct 25, see [Gyro-M on 16 + 32 GB](#gyro-m-on-16--32-gb-tuning-oct-2426) |
+| [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.10 `ffa80d73` + the same patch | Gyro-M with the DFlash2 drafter, one test, see [Strata 0.2.10 with DFlash2](#strata-0210-with-dflash2-on-gyro-m-nov-4) |
+| [freriadoc/Avalon](https://github.com/freriadoc/Avalon) `6cc179c6c` (HIP) | its Flash-Next IQ3_KS hybrid, one test, see [Avalon on 16 + 32 GB](#avalon-on-16--32-gb-nov-4) |
 | [ExLlamaV3](https://github.com/turboderp-org/exllamav3) v1.6.5 (ROCm build) + [TabbyAPI](https://github.com/theroyallab/tabbyAPI) `564f8fbb2` | [turboderp Flash-Next EXL3](https://huggingface.co/turboderp/Qwen3.8-Flash-Next-exl3) SC 2.18 bpw, one test, see [Flash-Next in EXL3](#flash-next-in-exl3-exllamav3-on-16--32-gb-oct-26) |
 | Strata 0.1.38–0.1.44 (HIP) | [ISTA-DASLab Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF): Coder "IQ1_M" (256 of 512 experts, 3.63 bpw avg), Q2_0 (all experts) |
 
@@ -393,6 +397,51 @@ turboderp SC 2.18 bpw (KLD 0.300 vs Gyro-M 0.291 by the Gyro card), ExLlamaV3 v1
 
 ⁶ 131K with int8 KV runs out of VRAM or RAM at every split (360–400 experts on the CPU); ExLlamaV3 cannot stream experts
 from the SSD. Settings: token embeddings from disk, chunk 1024, `EXL3_MOE_HOST_CORES=0`.
+
+## Strata 0.2.10 with DFlash2 on Gyro-M (Nov 4)
+
+Gyro-M finalist config (196K, int8 KV, sub8 patch) on Strata `v0.2.10` (`ffa80d73` + the same patch): MTP (as before) and
+the DFlash2 drafter (Q4_0 selector pack, `--spec 6 --draft-conf 0.7` chosen by the server). `dec-ab`, temperature 0,
+order P M F F M P, medians of 4 runs per cell (2 cold starts × 2 passes).
+
+| | finalist (0.2.4.2) | 0.2.10, MTP | 0.2.10, DFlash2 |
+|---|---|---|---|
+| experts on GPU | 5210 | 5004 ⁷ | 5356 |
+| prompt-path slots read from the SSD on long prompts (of 845) | 10 | 215 | 0 |
+| decode (`gen1k`) | 73.2 | 76.3 | 75.7 |
+| fresh 32K prompt / decode after it | 1204 / 59.2 | 1208 / 60.4 | 1228 / 63.6 |
+| fresh 100K prompt / decode after it | 1206 / 59.5 | 1240 / 60.6 | **1110** / 64.0 |
+| +2K turn at 100K / decode | 784 / 63.8 | 769 / 66.9 | 727 / 66.5 |
+| SSD reads per +2K turn | 63–92 MB | 172–224 MB | 76–103 MB |
+| RAM headroom, min | 1707 MiB | 1671 MiB | 1770 MiB |
+
+⁷ 0.2.10 reserves 256 MiB more VRAM for buffers allocated after the expert cache (Strata #4474), so fewer experts fit.
+
+- DFlash2 starts for Gyro only when the run config's `model_name` matches `qwen3.8-flash-next-gyro-*`; with another name the
+  server falls back to MTP. Drafter: 564 MiB of VRAM, no MTP layer (1024 MiB) loaded.
+- Teacher-forced KL of 0.2.10 vs the finalist is 0 (top-1 100%, 4995 positions, with fp16 and with int8 KV), yet greedy
+  answers through the server differ in 8 of 10 prompts from the 2nd–4th token (0.2.7 matches the finalist 10 of 10).
+  It stays with the drafter, tail skip, WMMA attention and the gfx12 extras off: the one-token decode step changed
+  between 0.2.7 and 0.2.10; the size of that change is not measured.
+- Not adopted: +3–8% decode at temperature 0 (smaller at temperature 1 per the release notes) against −8% on fresh
+  100K prompts.
+
+## Avalon on 16 + 32 GB (Nov 4)
+
+[Avalon](https://github.com/freriadoc/Avalon) `6cc179c6c` (llama.cpp fork for Flash-Next, experts in RAM, mmap) with its
+IQ3_KS hybrid (89 GiB, rev `372fe3a4`) + MTP head; `-c 131072 -ub 2048`, KV q8_0/q4_0, `GGML_CUDA_MOE_HOSTED_THREADS=2`,
+`GGML_CUDA_MOE_CACHE_RESERVE_MB=1024` (the 16 GB settings from its issue #14), cgroup `MemoryMax=29G`, no swap.
+
+| Run | SSD reads | Result |
+|---|---|---|
+| defaults | 236 GB in 11 min | a 45-token prompt not finished (4.7 t/s at 92%) |
+| `GGML_CUDA_MOE_PIN=0` ⁸ | 454 GB in 20 min | short prompts (25–33 tokens): prompt 7–17, decode 15–23 t/s; a 3.3K prompt not finished in 18 min |
+
+⁸ With pinning the mapped expert pages are not kept in the page cache under RAM pressure (Avalon issue #3).
+
+- About 27 GB of the 89 GiB model stays in the page cache; every prefill chunk touches most experts and re-reads the rest
+  from the SSD. Writes: only the HIP kernel cache on first start (49 MB). The reported 73–79 t/s on a 16 GB RX 9070 XT
+  were with 123 GB of RAM; this needs 64 GB or more.
 
 ## Windows 11 (Sep–Oct 2026)
 
