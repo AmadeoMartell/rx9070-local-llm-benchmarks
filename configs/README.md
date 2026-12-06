@@ -9,6 +9,8 @@ kernel 7.0 HWE, ROCm 7.2.4 (inbox amdgpu driver). Paths are shortened to `~/...`
 | [strata-gyro-m-131k-vision.json](strata-gyro-m-131k-vision.json) | Same for Gyro-M (TQ2_0), 131K context |
 | [strata-gyro-m-196k-int8-finalist.json](strata-gyro-m-196k-int8-finalist.json) | Gyro-M tuned for 16 GB VRAM + 32 GB RAM (Oct 25): Strata main, 196K, int8 KV, `--prefill 2048`, 2 prompt checkpoints, cyrillic MTP draft vocab, `env` with the HIP tuning table, 2 GiB resident headroom, exchange rotation and sub8 |
 | [strata-hip-tq-sub8.patch](strata-hip-tq-sub8.patch) | One-file patch for Niko1221/Strata main `7dd5cf18`: lets the staged trellis kernel (`tq_sub8`) run on HIP when `STRATA_TQ_SUB8=1` (upstream enables it on CUDA only) |
+| [strata-qwen4-35b-512k.json](strata-qwen4-35b-512k.json) | Qwen4-35B-A3B UD-Q4_K_XL on Strata's GGUF path (Dec 5–6): 512K, int8 KV pinned in RAM (`--kv-resident`), MTP spec 3, `--resident-experts`, `STRATA_MMQ_KQ=0` |
+| [qwen4-gguf-strata.sh](qwen4-gguf-strata.sh) | How that config is made and served: `prep` (40-layer trunk view of the GGUF, pack, expert profile, MTP runtime from the BF16 head) and `serve` (writes the config, starts Strata's server, a RAM/PSI/swap guard) |
 | [llama-server-qwen27b.sh](llama-server-qwen27b.sh) | The dense baseline: Qwen3.8-27B UD-IQ4_XS on llama.cpp (HIP), 131K, q4_0 KV |
 | [qwen3.8-chat-template.jinja](qwen3.8-chat-template.jinja) | Chat template used with llama.cpp (Qwen3.8 template with `reasoning_effort` low / medium / xhigh) |
 | [run-strata-systemd.sh](run-strata-systemd.sh) | How the Strata server is started: systemd transient unit with a 29 GB memory cap and swap disabled |
@@ -34,3 +36,30 @@ Notes on the Strata configs:
   files share the vocabulary.
 - `--vision` must be in the engine `args` as well as the `"vision"` block — without it the server accepts images and the
   engine refuses them (`this engine was started without --vision`).
+
+## Qwen4-35B-A3B: how to reproduce
+
+1. Hardware: a 16 GB RDNA4 card, 32 GB RAM, an NVMe SSD (the 11 GB per-layer embedding table is read from it on every
+   request, ~50 MB each). With less RAM use a smaller window; 1M needs more than 32 GB for long sessions.
+2. Engine: unpack `strata-q4-lite-0.1.74.1-linux-x86_64-hip-rx9070.tar.gz` from the
+   [Niko1221/Strata v0.2.27](https://github.com/Niko1221/Strata/releases) release (we use its `strata` binary, the GGUF path)
+   and check out the same tag with a Python venv for the server and tools. Set `E`, `T`, `PY` at the top of
+   [qwen4-gguf-strata.sh](qwen4-gguf-strata.sh) to these paths.
+3. Model: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) UD-Q4_K_XL (two files, 34 GiB) in
+   `~/models/qwen4-35b/UD-Q4_K_XL/`.
+4. `qwen4-gguf-strata.sh prep` (~4 min, +25 GiB on disk: a 40-layer trunk view of the GGUF, a pack, an expert profile and
+   an MTP runtime built from the downloaded BF16 MTP head).
+5. `Q=Q4 CTX=524288 KVR=32768 CCM=0 XARGS="--resident-experts --prompt-cache 3" PORT=8081 qwen4-gguf-strata.sh serve`.
+   It writes [strata-qwen4-35b-512k.json](strata-qwen4-35b-512k.json) with absolute paths (the JSON here shows `~`, which
+   Strata does not expand inside `args`) and stops the server if RAM runs out (MemAvailable < 1 GiB, memory PSI or swap).
+6. Check against our numbers: `python strata.py bench run --url http://127.0.0.1:8081 --credential-env <VAR with the key>`
+   from the Strata checkout (~2 min; ours: prefill ~4.2K / 4.5K at 4K / 16K, decode ~91 / ~88).
+
+Settings worth knowing:
+- `STRATA_MMQ_KQ=0`: on gfx12 Linux Strata reads K-quant experts on MMQ by default, which per its docs (`docs/DETAILS.md`,
+  R9700) is 10–17% faster on prompts but rounds differently (KL ~0.03 vs the FP16 path, twice the whole gap we measured
+  against llama.cpp). We keep it off; MMQ on is not measured here.
+- No rope scaling: Qwen4 is 1,048,576 tokens native; Strata's "trained context 262144" warning is wrong for it.
+- The client must send `reasoning_content` back with each assistant turn, or Strata cannot continue the cached
+  conversation (linear-attention state is reused only on an exact continuation). Pi does.
+- `HIP_VISIBLE_DEVICES=0` assumes the integrated GPU is hidden (ours is off in the BIOS).

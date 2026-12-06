@@ -1,0 +1,6 @@
+{"exe": "~/strata-q4/0.1.74.1/strata", "arch": "qwen4exp_q4_lite", "backend": "hip", "model_name": "qwen4-35b-a3b-ud-q4_k_xl",
+ "args": ["--pack", "~/models/qwen4-gguf-strata/pack-Q4", "--native", "~/models/qwen4-gguf-strata/trunk40-Q4.gguf", "--native-dense-gguf", "~/models/qwen4-gguf-strata/trunk40-Q4.gguf", "--ple-gguf", "~/models/qwen4-35b/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", "--expert-profile", "~/models/qwen4-gguf-strata/expert-profile-40x256.bin",
+  "--expert-cache", "auto", "--prefill", "4096", "--vram-reserve-mib", "512", "--kv", "int8", "--mtp", "~/models/qwen4-gguf-strata/mtp-rt", "--spec", "3", "--spec-min-p", "0.5", "--max-context", "524288", "--kv-resident", "32768", "--resident-experts", "--prompt-cache", "3",
+  "--conversation-cache-mib", "0"],
+ "cwd": "~/strata-q4/0.1.74.1", "tokenizer": "~/models/qwen4-gguf-strata/pack-Q4/tokenizer", "log": "~/strata-q4/runs/current/engine.log", "host": "127.0.0.1", "port": 8081,
+ "env": {"HIP_VISIBLE_DEVICES": "0", "STRATA_MTP_PREFILL_SYNC": "1", "STRATA_MMQ_KQ": "0"}}

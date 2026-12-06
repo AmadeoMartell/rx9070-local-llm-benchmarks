@@ -1,11 +1,15 @@
 # RX 9070 16 GB + 32 GB RAM: local LLMs for coding agents
 
 RX 9070 16 GB (gfx1201) · Ryzen 7 7800X3D · 32 GB DDR5 · NVMe Gen4.
-Linux: Ubuntu 24.04.5, kernel 7.0, ROCm 7.2.4. Earlier: Windows 11. Aug–Oct 2026.
+Linux: Ubuntu 24.04.5, kernel 7.0, ROCm 7.2.4. Earlier: Windows 11. Aug–Dec 2026.
 
 ## Key findings
 
 ```text
+Qwen4-35B-A3B UD-Q4_K_XL (Dec 4-6), Strata GGUF path, int8 KV, MTP, 512K: the best model on this box so far
+  prefill ~4.3K / decode ~92 t/s at 120K; recall 22/22 up to 950K
+  Java task 76.2/100 over 3 runs (Gyro-S 74.9, Gyro-M 73.0) at ~1.3x Gyro-S decode and ~2x its prompt speed
+
 Gyro-S (Qwen3.8-Flash-Next 125B MoE), Strata rc2, Linux
   prefill 1145 / decode 61 t/s at 104K; ~1076 / ~62 at ~226K (262K ctx + vision)
   agent turn at 104K: +2K read at 634 t/s, decode 60.5
@@ -53,6 +57,8 @@ Speeds in t/s. `depth` = prompt tokens at the measurement, cold prompt unless no
 | [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.10 `ffa80d73` + the same patch | Gyro-M with the DFlash2 drafter, one test, see [Strata 0.2.10 with DFlash2](#strata-0210-with-dflash2-on-gyro-m-nov-4) |
 | [freriadoc/Avalon](https://github.com/freriadoc/Avalon) `6cc179c6c` (HIP) | its Flash-Next IQ3_KS hybrid, one test, see [Avalon on 16 + 32 GB](#avalon-on-16--32-gb-nov-4) |
 | [ExLlamaV3](https://github.com/turboderp-org/exllamav3) v1.6.5 (ROCm build) + [TabbyAPI](https://github.com/theroyallab/tabbyAPI) `564f8fbb2` | [turboderp Flash-Next EXL3](https://huggingface.co/turboderp/Qwen3.8-Flash-Next-exl3) SC 2.18 bpw, one test, see [Flash-Next in EXL3](#flash-next-in-exl3-exllamav3-on-16--32-gb-oct-26) |
+| [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.27 release package `strata-q4-lite-0.1.74.1-hip-rx9070` (its `strata` binary = GGUF path) | [Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) Unsloth UD-Q4_K_XL / UD-Q5_K_XL since Dec 5, see [Qwen4-35B-A3B](#qwen4-35b-a3b-on-16--32-gb-dec-46) |
+| llama.cpp b12986 (HIP) | Qwen4-35B-A3B first tests (Dec 5) |
 | Strata 0.1.38–0.1.44 (HIP) | [ISTA-DASLab Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF): Coder "IQ1_M" (256 of 512 experts, 3.63 bpw avg), Q2_0 (all experts) |
 
 ## Linux, ROCm 7.2.4 (Oct 2026)
@@ -442,6 +448,55 @@ IQ3_KS hybrid (89 GiB, rev `372fe3a4`) + MTP head; `-c 131072 -ub 2048`, KV q8_0
 - About 27 GB of the 89 GiB model stays in the page cache; every prefill chunk touches most experts and re-reads the rest
   from the SSD. Writes: only the HIP kernel cache on first start (49 MB). The reported 73–79 t/s on a 16 GB RX 9070 XT
   were with 123 GB of RAM; this needs 64 GB or more.
+
+## Qwen4-35B-A3B on 16 + 32 GB (Dec 4–6)
+
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (35B MoE, 3B active, 1M context native, MTP head), Unsloth
+[UD-Q4_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) (34 GiB). Config and how to reproduce:
+[configs/](configs/README.md#qwen4-35b-a3b-how-to-reproduce).
+
+Fresh prompt, prefill / decode t/s, 262K window, temperature 0:
+
+| Engine | ~8K | ~32K | ~120K | ~210K |
+|---|---|---|---|---|
+| llama.cpp HIP, 11 of 40 expert layers on the GPU | 621 / 41 | 680 / 39 | 566 / 32 | 482 / 25 |
+| llama.cpp HIP, experts in RAM + `--moe-cache-mib 4864` | 783 / 52 | 892 / 50 | 712 / 33 | 630 / 27 |
+| Strata `strata-q4-lite`, official `.strata` pack | 984 / 50 | 973 / 49 | 942 / 45 | 920 / 42 |
+| **Strata `strata` (GGUF path), int8 KV, MTP** | **4126 / 98** | **4317 / 95** | **4304 / 92** | **4064 / 88** |
+| Gyro-M finalist, for reference | | 1204 / 59 | 1206 / 60 (100K) | |
+
+Strata standard benchmark ([`strata bench run`](#strata-standard-benchmark-strata-bench-run-protocol-strata-qwen38-thinking-v1-draft1)),
+two runs per config, medians (Q4: the running server, not a fresh load; Q5: right after a fresh start):
+
+| Config | prefill 4K / 16K | decode 4K / 16K | TTFT 16K | capped (of 9) | sanity |
+|---|---|---|---|---|---|
+| Qwen4 UD-Q4_K_XL, 512K | 4218–4228 / 4549–4568 | 91.0–95.8 / 87.8–89.6 | 3.6 s | 9 | 11/12 ⁹ |
+| Qwen4 UD-Q5_K_XL, 262K (fresh start) | 3889–3907 / 4221–4230 | 87.1–92.9 / 82.4–88.6 | 3.9 s | 9 | 11/12, 10/12 ⁹ |
+| Gyro-S, 262K (Oct 21) | 997–1028 / 1334–1369 | 61.6–62.9 / 64.3–64.8 | 12.0–12.3 s | 4–5 | 12/12 |
+
+⁹ I2 in every run (I3 once on Q5): the right answer, but inside a ```` ```json ```` fence, not a bare JSON value. The model
+writes the fence itself (raw engine tokens on Q4; 16 of 16 seeds at `xhigh` and `high` on Q4 and on Q5), and others see the same on
+other cards ([Strata #7957](https://github.com/Niko1221/Strata/pull/7957), [#8010](https://github.com/Niko1221/Strata/pull/8010)).
+Strip the fence in the client if you need bare JSON.
+
+Java two-phase task ([100-point scale](#two-phase-task-and-the-100-point-scale-oct-29)), Pi xhigh, blind reviews by Codex
+and Claude (mean per run), speed from the engine logs:
+
+| Model | runs | Total /100 | range | decode | agent-turn prefill |
+|---|---|---|---|---|---|
+| **Qwen4 UD-Q4_K_XL, 512K** | 3 | **76.2** | 75.25–77.75 | ~91 | ~1650 |
+| Qwen4 UD-Q5_K_XL, 262K | 2 | 73.9 | 71.25–76.5 | ~88 | ~1640 |
+| Gyro-S, 262K | 3 | 74.9 | 73.0–76.5 | ~70 | ~790 |
+| Gyro-M finalist, 196K | 1 | 73.0 | | ~66 | |
+
+- Quality: Qwen4 Q4 is at least equal to Gyro-S (the gap is inside the run-to-run spread) and ~1.3× faster on decode, ~2× on prompts.
+- Window: 512K is the practical max on 32 GB RAM: 3462 / 77 t/s at 450K, recall 22/22, 8.8 GB RAM free, a Pi session to
+  422K passed. 1M passes recall at 950K, but long agent sessions swap and stall the GPU (up to 44 s).
+- Q5_K_XL is not better and is fragile here: 14.5 GiB of pinned experts (Q4: 12.2) — no 512K, 262K only from a clean start.
+- Strata vs llama.cpp on the same Q4 file: top-1 95.3%, KL 0.016, perplexity +0.43% (which one is closer to BF16: not measured).
+- Qwen4 sometimes pipes an empty heredoc into `python3 -`; under Git Bash on Windows that hangs Python 3.13 in its REPL
+  (6.5 and 18 min lost in 2 of 3 runs; Gyro models never did it). The hang is a CPython bug: Git Bash passes the empty
+  heredoc as NUL, which Python takes for a terminal ([cpython#159323](https://github.com/python/cpython/issues/159323)).
 
 ## Windows 11 (Sep–Oct 2026)
 
