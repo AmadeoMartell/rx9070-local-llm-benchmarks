@@ -1,0 +1,30 @@
+# Radiance 2.9.0, Qwen4-35B-A3B IQ4R-v4-df2 (rkcth), RX 9070 16 GB + 32 GB RAM, 448K window (Dec 13).
+# Start: RADIANCE_API_KEY=<key> RADIANCE_HOME=<radiance>/build/radiance_home build/bin/radiance --config radiance-qwen4-pi-448.yaml
+# (systemd unit with LimitMEMLOCK=infinity). The key is read from the env variable, it is not in this file.
+# The client's model window must be 458752 too, or it will not compact in time (see the README, Java runs).
+server:
+  host: 127.0.0.1
+  port: 8081
+  api-key-env: RADIANCE_API_KEY
+memory:
+  gpu-headroom-mib: 256   # Radiance #1198 workaround (RX 9070 decode collapse on the first KV host-tier copy)
+
+models:
+  qwen4-35b-a3b-ud-q4_k_xl:  # same id as our Strata entry, so the agent client needs no change
+    model: ~/models/qwen4-radiance/qwen4-35b-a3b-iq4r-v4-df2.rad
+    tp: 1
+    kv-cache-dtype: i8
+    max-model-len: 458752
+    max-num-seqs: 1
+    num-speculative-tokens: 3      # DFlash2 depth: only 1 / 3 / 7 work
+    placement: expert_tiered
+    ngram-placement: disk          # default pins the 19 GiB n-gram table in RAM -> OOM at load
+    host-pool-mib: 12288
+    checkpoint-slots: 32
+    vision-tower-placement: ram
+    max-num-batched-tokens: 4096   # 8192 slower, 16384 does not load
+    # no draft-window: adaptive (Radiance #1117: temp-0 answers diverge on prefix-cache hits)
+    temp: 1.0
+    top-p: 0.95
+    top-k: 20
+    min-p: 0.0

@@ -11,6 +11,7 @@ kernel 7.0 HWE, ROCm 7.2.4 (inbox amdgpu driver). Paths are shortened to `~/...`
 | [strata-hip-tq-sub8.patch](strata-hip-tq-sub8.patch) | One-file patch for Niko1221/Strata main `7dd5cf18`: lets the staged trellis kernel (`tq_sub8`) run on HIP when `STRATA_TQ_SUB8=1` (upstream enables it on CUDA only) |
 | [strata-qwen4-35b-512k.json](strata-qwen4-35b-512k.json) | Qwen4-35B-A3B UD-Q4_K_XL on Strata's GGUF path (Dec 5–6): 512K, int8 KV pinned in RAM (`--kv-resident`), MTP spec 3, `--resident-experts`, `STRATA_MMQ_KQ=0` |
 | [qwen4-gguf-strata.sh](qwen4-gguf-strata.sh) | How that config is made and served: `prep` (40-layer trunk view of the GGUF, pack, expert profile, MTP runtime from the BF16 head) and `serve` (writes the config, starts Strata's server, a RAM/PSI/swap guard) |
+| [radiance-qwen4-pi-448.yaml](radiance-qwen4-pi-448.yaml) | Qwen4-35B-A3B on Radiance 2.9.0 (Dec 13): rkcth IQ4R-v4 with DFlash2, 448K, int8 KV, n-gram table on disk, no adaptive draft window |
 | [llama-server-qwen27b.sh](llama-server-qwen27b.sh) | The dense baseline: Qwen3.8-27B UD-IQ4_XS on llama.cpp (HIP), 131K, q4_0 KV |
 | [qwen3.8-chat-template.jinja](qwen3.8-chat-template.jinja) | Chat template used with llama.cpp (Qwen3.8 template with `reasoning_effort` low / medium / xhigh) |
 | [run-strata-systemd.sh](run-strata-systemd.sh) | How the Strata server is started: systemd transient unit with a 29 GB memory cap and swap disabled |

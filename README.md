@@ -10,6 +10,9 @@ Qwen4-35B-A3B UD-Q4_K_XL (Dec 4-6), Strata GGUF path, int8 KV, MTP, 512K: the be
   prefill ~4.3K / decode ~92 t/s at 120K; recall 22/22 up to 950K
   Java task 76.2/100 over 3 runs (Gyro-S 74.9, Gyro-M 73.0) at ~1.3x Gyro-S decode and ~2x its prompt speed
 
+Qwen4-35B-A3B on Radiance 2.9.0, IQ4R 448K (Dec 11-13): prefill 6.0K / decode 152 at 32K, 4.7K / 82-105 at 400K
+  ~1.7x Strata decode, ~1.4x its prompts, but Java 74.5 / 63.7 vs Strata 76.2; EXL3 fork 75.8; Strata flags +2-12%
+
 Gyro-S (Qwen3.8-Flash-Next 125B MoE), Strata rc2, Linux
   prefill 1145 / decode 61 t/s at 104K; ~1076 / ~62 at ~226K (262K ctx + vision)
   agent turn at 104K: +2K read at 634 t/s, decode 60.5
@@ -59,6 +62,8 @@ Speeds in t/s. `depth` = prompt tokens at the measurement, cold prompt unless no
 | [ExLlamaV3](https://github.com/turboderp-org/exllamav3) v1.6.5 (ROCm build) + [TabbyAPI](https://github.com/theroyallab/tabbyAPI) `564f8fbb2` | [turboderp Flash-Next EXL3](https://huggingface.co/turboderp/Qwen3.8-Flash-Next-exl3) SC 2.18 bpw, one test, see [Flash-Next in EXL3](#flash-next-in-exl3-exllamav3-on-16--32-gb-oct-26) |
 | [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.27 release package `strata-q4-lite-0.1.74.1-hip-rx9070` (its `strata` binary = GGUF path) | [Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) Unsloth UD-Q4_K_XL / UD-Q5_K_XL since Dec 5, see [Qwen4-35B-A3B](#qwen4-35b-a3b-on-16--32-gb-dec-46) |
 | llama.cpp b12986 (HIP) | Qwen4-35B-A3B first tests (Dec 5) |
+| [Radiance](https://codeberg.org/StillDeadcode/radiance) v2.9.0 (built from source, gfx1201) | Qwen4-35B-A3B [rkcth IQ4R-v4](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4) with DFlash2, see [Qwen4: Radiance, EXL3, Strata tuning](#qwen4-radiance-exl3-strata-tuning-dec-713) |
+| [nasone32/Strata-EXL3-fork](https://github.com/nasone32/Strata-EXL3-fork) `c731ba9` + local sampling patch; [ExLlamaV3](https://github.com/turboderp-org/exllamav3) via [parth-thakre recipes](https://github.com/parth-thakre/exl3-rdna4-recipes) | Qwen4-35B-A3B EXL3 (ProCreations 3.05 / 4.5 bpw, turboderp 3.65 bpw), same section |
 | Strata 0.1.38–0.1.44 (HIP) | [ISTA-DASLab Flash-Next GSQ-RCO](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF): Coder "IQ1_M" (256 of 512 experts, 3.63 bpw avg), Q2_0 (all experts) |
 
 ## Linux, ROCm 7.2.4 (Oct 2026)
@@ -497,6 +502,74 @@ and Claude (mean per run), speed from the engine logs:
 - Qwen4 sometimes pipes an empty heredoc into `python3 -`; under Git Bash on Windows that hangs Python 3.13 in its REPL
   (6.5 and 18 min lost in 2 of 3 runs; Gyro models never did it). The hang is a CPython bug: Git Bash passes the empty
   heredoc as NUL, which Python takes for a terminal ([cpython#159323](https://github.com/python/cpython/issues/159323)).
+
+## Qwen4: Radiance, EXL3, Strata tuning (Dec 7–13)
+
+Same model, other engines and flags. Rule for this round: only changes that keep the model as smart as the Strata Q4 setup
+above (KL to BF16 no worse than ~0.03, KV not below int8).
+
+**[Radiance](https://codeberg.org/StillDeadcode/radiance) 2.9.0** (built from source for gfx1201) with
+[rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4](https://huggingface.co/rkcth/Qwen4-35B-A3B-Radiance-IQ4R-v4) `iq4r-v4-df2.rad`
+(KL 0.026 to BF16, DFlash2 drafter inside the file), int8 KV, 1 sequence, draft depth 3, `placement: expert_tiered`.
+Config: [configs/radiance-qwen4-pi-448.yaml](configs/radiance-qwen4-pi-448.yaml).
+
+Fresh prompt, prefill / decode t/s:
+
+| Engine, window | ~32K | ~100K | ~200K | ~400–450K |
+|---|---|---|---|---|
+| **Radiance, 448K** | **6.0K / 152** | **5.9K / 127** | **5.2K / 94** | **4.7K / 82–105** |
+| Radiance, 512K (KV not streamed) | 3.8K | 3.6K | 3.2K | 2.8K / 74 |
+| Radiance, 512K, KV streamed (32K VRAM ring) | 4.0–4.5K / 84–97 | | | |
+| Strata Q4, 512K (above) | 4.3K / 95 | 4.3K / 92 (120K) | 4.1K / 88 (210K) | 3.5K / 77 |
+
+- Decode on real Java-task requests: Radiance median 158 (163.9 without `draft-window: adaptive`), Strata ~91.
+- The window decides how many experts stay in VRAM (131K: 8.8 GiB, 262K: 6.8 GiB). 448K is the sweet spot on 16 + 32 GB:
+  at 512K prefill falls by a third; RAM free at 448K: ~12.7 GiB.
+- Required: `ngram-placement: disk` + `host-pool-mib: 12288`. By default the 19 GiB n-gram table is pinned in RAM and the
+  experts no longer fit (out of memory at load).
+- No effect (within ~2%): `rad-tune`, an expert profile from our own agent sessions, `expert-pin-top`, CPU governor
+  `performance`, `RADIANCE_CPU_TAIL=1`, draft depth 7 (depth must be 1 / 3 / 7). `max-num-batched-tokens` 8192 is slower
+  (pp 4.2K, the activation arena takes VRAM), 16384 does not load.
+- `draft-window: adaptive` ([Radiance #1117](https://codeberg.org/StillDeadcode/radiance/issues/1117)): at temperature 0
+  3 of 15 prefix-cache hits and 4 of 15 cold runs gave a different answer than the reference; without it 0 of 15, and
+  speed is the same or better. Removed; `gpu-headroom-mib: 256` added for #1198 (we never saw that decode collapse).
+
+**EXL3:** [nasone32/Strata-EXL3-fork](https://github.com/nasone32/Strata-EXL3-fork) with
+[ProCreations](https://huggingface.co/ProCreations/Qwen4-35B-A3B-EXL3-4.5bpw) 3.05 / 4.5 bpw, 512K, int8 KV, MTP:
+decode 85–100 (4.5 bpw: 70–82 bench, 92 in agent runs), fresh prompt 2.7–3.3K up to 130K but 1.4K at 400K (Strata 3.5K).
+The fork decodes greedy when the request has no temperature (Pi sends none), and Qwen4 then loops in its reasoning
+(Java 67.5); a local patch that applies the model card sampling fixes it. ExLlamaV3 with
+[parth-thakre's RDNA4 recipes](https://github.com/parth-thakre/exl3-rdna4-recipes), 3.65 bpw + DFlash2 drafters:
+prefill 2.1–2.5K, decode 40–85, KL 0.063 — rejected.
+
+**Strata Q4 flags** (engine 0.1.74.1, same model):
+- `--prefill 16384`: fresh 100K prompt +12%, agent turn +40%; 20480: +16% fresh, +7% turn (single points). Decode unchanged.
+- Expert profile trained on 16 of our agent sessions instead of the uniform one: +2–3% decode on Java requests, 0 on
+  synthetic prompts (VRAM expert hit 97.3% either way).
+- `STRATA_VERIFY_DEVICE_HITS`, `STRATA_ROUTE_WIN`, `STRATA_SPEC_COST`: ~+5% decode together, but each one changes
+  greedy output (not bit-exact); `STRATA_PF_FUSED_KQ=1` does nothing in 0.1.74.1.
+- Did not help: Strata DFlash2 ([PR #9169](https://github.com/Niko1221/Strata/pull/9169), engine 0.1.78): decode 91–92 =
+  MTP, and 0.1.78 with MTP is 15–20% slower on prompts than 0.1.74.1. Strata 0.1.75.1: no gain.
+
+Java two-phase task, same protocol as above (3 runs each):
+
+| Engine | Total /100 | runs | phase 1 + 2, min |
+|---|---|---|---|
+| **Strata Q4, 512K** | **76.2** | 75.25–77.75 | 19 + 35 |
+| EXL3 fork, 3.05 / 4.5 bpw, sampling patch | 75.8 | 77.0 / 76.0 / 74.5 | |
+| Radiance 448K-class¹, `draft-window: adaptive` | 74.5 | 72.9 / 74.6 / 75.9 | 10–14 + 13–23 |
+| Radiance 448K, no adaptive | 63.7 | 76.2 / 70.6 / 44.2 | 11–12 + 14 (runs 1–2) |
+
+¹ The first series ran at 262K; in run 3 the context reached 257.5K and the server was switched live to 512K.
+
+- Radiance is ~1.7× faster on decode and ~1.4× on prompts, but not better on the task: 74.5 is at the edge of noise
+  against 76.2, and the no-adaptive series is worse. The 44.2 run is a window failure, not a code one: Pi's model entry
+  had a 512K window while the server had 448K, so Pi did not compact; the server was switched live to 512K at ~350K,
+  the context grew to 476K, and there Qwen4 spent the whole 32,768-token output cap on reasoning — Pi stopped with
+  "Response was truncated" (phase 2: 4 of 29). The other two no-adaptive runs: 76.2 and 70.6 (order-dependent tests).
+- Lesson: the client window must match the server, and for Qwen4 probably stay well below 400K (e.g. 262–300K) so the
+  agent compacts before reasoning runs away. Without that, Radiance's speed does not turn into results.
+- The EXL3 fork at 4.5 bpw is no smarter than 3.05 or Strata Q4.
 
 ## Windows 11 (Sep–Oct 2026)
 
